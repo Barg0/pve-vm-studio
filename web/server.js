@@ -1011,7 +1011,7 @@ document.addEventListener("input", e => {
 /* -- Golds: the library, and the bake panel above it -- */
 
 const bakeForm = { image: "", mirror: null, node: "", bridge: "", vlan: null, addresses: "", gateway: "", dns: "", disk: null, storage: "", updates: true, features: ["aliases", "prompt", "fastfetch", "quietmotd"], region: true, language: "", format: "", keyboard: "", timezone: "", cis: 0 };
-const winForm = { iso: "", index: null, edition: "", cis: 0, disk: 64, storage: "", locale: "", keyboard: "", timezone: "", features: ["rdp", "ping", "svrmgr", "noencrypt", "power"] };
+const winForm = { iso: "", index: null, edition: "", cis: 0, disk: 64, diskIsVolume: true, storage: "", locale: "", keyboard: "", timezone: "", features: ["rdp", "ping", "svrmgr", "noencrypt", "power"] };
 const goldsUi = { bake: false, os: "linux", cleanup: false, cleanupPick: null, labelEdit: null, au: null, placeOpen: false };
 let catalogCache = null;
 
@@ -1078,7 +1078,7 @@ function goldDetailHtml(g) {
     ["Build", m.build], ["Language", m.language || m.imageLanguage], ["Activation", ACTIVATION[m.activation] || m.activation || (m.key === "gvlk" ? ACTIVATION["kms-client"] : "")],
     ["Evaluation", m.evaluation === undefined ? "" : m.evaluation ? "Yes - 180 days" : "No"], ["Generalized", m.generalized === undefined ? "" : m.generalized ? "Yes" : "No - VMs share its SID"],
     ["Firmware", "OVMF (UEFI) · q35"], ["Secure Boot", "On · Microsoft keys enrolled"],
-    ["vTPM", m.requiresTpm === undefined ? "" : m.requiresTpm ? "Required" : "Not required"], ["System disk", m.diskSizeGB ? `${m.diskSizeGB} GB` : ""], ["virtio-win", m.virtio],
+    ["vTPM", m.requiresTpm === undefined ? "" : m.requiresTpm ? "Required" : "Not required"], ["System disk", goldDisk(m)], ["virtio-win", m.virtio],
   ] : [
     ["Distribution", m.name], ["Version", m.distroVersion], ["Kernel", m.kernel], ["Updates", (m.updatesApplied ?? m.updates) ? "Applied at bake" : "Not applied"],
     ["Packages", m.missingPackages ? (m.missingPackages.length ? "Missing: " + m.missingPackages.join(", ") : "All installed") : ""],
@@ -1186,7 +1186,7 @@ function goldRowHtml(t) {
   const sub = [m.editionUpgrade ? "virtual edition from " + (m.sourceEdition || "") : /\s(Desktop|Core)(:|$)/.test(full) ? "" : exp, g.channel || ""].filter(Boolean).join(" · ");
   const build = goldBuildNumber(g);
   const facts = win
-    ? [["Language", goldLang(g) || m.imageLanguage], ["Disk", m.diskSizeGB ? m.diskSizeGB + " GB" : ""]]
+    ? [["Language", goldLang(g) || m.imageLanguage], ["Disk", goldDisk(m)]]
     : [["Language", (m.region || {}).language], ["Kernel", m.kernel ? m.kernel.replace(/-generic$/, "") : ""], ["Updates", (m.updatesApplied ?? m.updates) ? "applied" : ""]];
   const flags = [m.evaluation ? `<span class="gold-flag warn" title="180 days, no KMS activation">evaluation</span>` : "",
     m.generalized === false ? `<span class="gold-flag warn" title="VMs from it share its SID">not generalized</span>` : "",
@@ -1240,6 +1240,14 @@ function goldRowHtml(t) {
 /* New-Vhdx's -VhdType (Fixed / Dynamic). On PVE thin or thick is the storage's property,
    never the disk's, so the switch picks a storage of that kind on the bake node - and says
    so when the node has none. */
+/* A gold's disk as its sidecar has it - and C: beside it when the bake was asked for C:'s size. */
+function goldDisk(m) { return !m.diskSizeGB ? "" : m.windowsVolumeGB ? `${m.diskSizeGB} GB · C: ${m.windowsVolumeGB} GB` : `${m.diskSizeGB} GB`; }
+/* What a Windows gold's disk is made of beside C:, in MiB: EFI system, Microsoft reserved,
+   recovery (windows.rs: WINRE_MB, and LAYOUT_GB when the size is C:'s own). */
+function winDiskSummary(gb, isVolume) {
+  return isVolume ? `C: ${gb} GB · disk ${gb + 3} GiB, with EFI, Microsoft reserved and a 2.7 GB recovery partition`
+    : `Disk ${gb} GiB · C: about ${(gb - (200 + 128 + 2048) / 1024).toFixed(1)} GB, less EFI, Microsoft reserved and a 2 GB recovery partition`;
+}
 function diskField(prefix, value, min, storages, chosen) {
   const kinds = { thin: storages.filter(x => x.provisioning === "thin"), thick: storages.filter(x => x.provisioning === "thick") };
   const current = storages.find(x => x.storage === chosen) || storages[0];
@@ -1514,7 +1522,7 @@ async function bladeGolds(main, stale) {
       const editionKey = { EnterpriseMultiSession: "MultiSession", DatacenterAzureEdition: "AzureEdition", Enterprise: "Enterprise", Education: "Education",
         ProfessionalWorkstation: "ProWorkstation", ProfessionalEducation: "ProEducation", EnterpriseN: "EnterpriseN", EducationN: "EducationN",
         ProfessionalWorkstationN: "ProWorkstationN", ProfessionalEducationN: "ProEducationN" }[m.editionUpgrade] || "";
-      Object.assign(winForm, { iso: m.sourceMedia || m.sourceIso || winForm.iso, index: m.imageIndex ?? null, edition: editionKey, disk: m.diskSizeGB || 64, locale: m.locale || winForm.locale,
+      Object.assign(winForm, { iso: m.sourceMedia || m.sourceIso || winForm.iso, index: m.imageIndex ?? null, edition: editionKey, disk: m.windowsVolumeGB || m.diskSizeGB || 64, diskIsVolume: !!m.windowsVolumeGB, locale: m.locale || winForm.locale,
         keyboard: m.keyboardLayout || winForm.keyboard, timezone: m.timeZone || winForm.timezone, features: policies || winForm.features, cis: (m.cis && m.cis.level) || 0 });
     } else {
       bakeForm.image = g.image_id; bakeForm.disk = m.diskSizeGB || null; bakeForm.updates = !!(m.updatesApplied ?? m.updates); if (m.features) bakeForm.features = m.features;
@@ -1671,6 +1679,7 @@ async function fillWinBake(catalog, stale) {
           <td class="mono">${esc(v.image_id)}</td></tr>`).join("")}`).join("")}</tbody></table></div>
     <div class="field-group">Disk</div>
     <div class="grid-2 disk-row">${diskField("wi", winForm.disk, 32, winDiskStorages, winForm.storage || winDiskStorage)}</div>
+    <div class="toggle-grid" style="grid-template-columns:1fr;margin-top:12px">${toggle('id="wiDiskVol"', `The size is C: itself${infoTip("The size is C: itself", "On: the size is C: alone - 64 gives a C: that Explorer shows as 64 GB, and the disk is 3 GiB larger for the EFI system partition, Microsoft reserved and the recovery partition. Off: the size is the whole disk, and C: gets what those three leave.")}`, winForm.diskIsVolume, false, `<span id="wiDiskSum">${esc(winDiskSummary(winForm.disk, winForm.diskIsVolume))}</span>`)}</div>
     <div class="field-group">Region</div>
     <div class="grid-3">
       ${field(fieldLabel("language.svg", "Formats and system locale"), `<select id="wiLocale">${opts(locales, winForm.locale)}</select>`)}
@@ -1691,12 +1700,15 @@ async function fillWinBake(catalog, stale) {
   const keepWin = () => {
     winForm.locale = $id("wiLocale").value; winForm.keyboard = $id("wiKeyboard").value; winForm.timezone = $id("wiTz").value;
     winForm.disk = Math.min(2048, Math.max(32, parseInt($id("wiDisk").value, 10) || 64));
+    winForm.diskIsVolume = $id("wiDiskVol").checked;
     winForm.storage = ($id("wiStorage") || {}).value || winForm.storage;
     // Policies the selected image does not offer keep their setting for when it comes back.
     const shown = winPolicies(info).map(f => f.id).filter(id => !wiOff.has(id) && !wiOn.has(id));
     winForm.features = winForm.features.filter(f => !shown.includes(f)).concat(shown.filter(id => $id("wiF_" + id)?.checked));
   };
   wireProvisioning($id("wiImages"), winForm, winDiskStorages, () => { keepWin(); fillWinBake(catalog, stale); });
+  const diskSum = () => { $id("wiDiskSum").textContent = winDiskSummary(Math.min(2048, Math.max(32, parseInt($id("wiDisk").value, 10) || 64)), $id("wiDiskVol").checked); };
+  $id("wiDisk").addEventListener("input", diskSum); $id("wiDiskVol").addEventListener("change", diskSum);
   $id("wiImages").querySelectorAll("[data-wcis]").forEach(b => b.addEventListener("click", () => { keepWin(); winForm.cis = Number(b.dataset.wcis); fillWinBake(catalog, stale); }));
   $id("wiImages").querySelectorAll("[data-wi]").forEach(tr => tr.addEventListener("click", () => {
     keepWin(); winForm.index = parseInt(tr.dataset.wi, 10); winForm.edition = tr.dataset.wiEdition || ""; fillWinBake(catalog, stale);
@@ -1707,7 +1719,7 @@ async function fillWinBake(catalog, stale) {
       const { id } = await api("POST", "/golds/windows", { iso: winForm.iso, index: winForm.index,
         region: { locale: winForm.locale, keyboard: winForm.keyboard, timezone: winForm.timezone },
         features: [...new Set(winForm.features.filter(f => winPolicies(info).some(p => p.id === f) && !wiOff.has(f)).concat([...wiOn.keys()]))], policies: 1,
-        edition_upgrade: winForm.edition || "", disk_gb: winForm.disk, disk_storage: winForm.storage || null,
+        edition_upgrade: winForm.edition || "", disk_gb: winForm.disk, disk_is_volume: winForm.diskIsVolume, disk_storage: winForm.storage || null,
         cis: wiCisLevel ? { level: wiCisLevel, exceptions: [] } : null });
       goldsUi.bake = false;
       openJob(id);
@@ -2832,12 +2844,12 @@ function autoUpdateCard(au) {
   const following = Object.entries(au.golds || {}).filter(([, g]) => g.on);
   const active = runs.filter(r => !["done", "failed", "stopped"].includes(r.step));
   const failed = runs.find(r => r.step === "failed");
-  const meta = active.length ? `${esc(active[0].product)} ${esc(active[0].to)} - ${AU_STEP[active[0].step]}`
+  const meta = s.paused ? "paused - no window updates a gold" : active.length ? `${esc(active[0].product)} ${esc(active[0].to)} - ${AU_STEP[active[0].step]}`
     : !following.length ? "no gold keeps current" : `${following.length} gold${following.length === 1 ? "" : "s"} keep current · ${au.next_window ? "next window " + esc(fmtWhen(au.next_window)) : "no maintenance window"}`;
-  const badge = active.some(r => r.job) ? `<span class="pill status run">Running</span>` : failed ? `<span class="pill status warn">Failed</span>` : "";
+  const badge = active.some(r => r.job) ? `<span class="pill status run">Running</span>` : s.paused ? `<span class="pill status warn">Paused</span>` : failed ? `<span class="pill status warn">Failed</span>` : "";
   const stepText = r => {
     if (r.step === "bake") { const g = r.golds || []; return `baking golds (${g.filter(x => x.to && !x.job).length} of ${g.length})`; }
-    if (r.step === "failed") return `failed while ${{ pending: "starting", iso: "building the ISO", bake: "baking", cleanup: "cleaning up" }[r.failed_step] || "running"}`;
+    if (r.step === "failed") return `failed while ${{ pending: "starting", iso: "building the ISO", bake: "baking", cleanup: "cleaning up" }[r.failed_step] || "running"} · ${s.paused ? "paused" : "tried again in the next window"}`;
     if (r.step === "pending" && r.force) return "starts when nothing else runs";
     return AU_STEP[r.step] || r.step;
   };
@@ -2853,7 +2865,7 @@ function autoUpdateCard(au) {
       ${["done", "failed", "stopped"].includes(r.step) ? `<button class="btn icon sm" type="button" data-au-dismiss="${esc(r.id)}" title="Remove from the list" aria-label="Remove from the list">${chipRemoveIcon()}</button>` : ""}</td></tr>`).join("");
   const gold = id => (cluster.golds || []).find(g => g.id === id);
   const followRows = following.map(([id, g]) => { const x = gold(id); return `<tr><td class="mono">${esc(id)}</td><td>${esc(x ? x.image_id : "")}</td><td>${esc(g.product || "")}</td><td class="mono">${esc(g.build || "")}</td></tr>`; }).join("");
-  return gsCard("md-au", "update.svg", `Windows updates ${infoTip("Windows updates", "Golds with Keep current on (on their card under Golds) follow the product their ISO was built from. A newer Patch Tuesday build of the same product and base build gives one new ISO with the same editions and language; each following gold is baked again from it with its own settings, then the old ISO goes and older golds beyond the kept number are removed - not ones with linked clones or pinned by a design. The check runs every six hours; the work runs in a maintenance window (Studio settings).")}`, meta, `
+  return gsCard("md-au", "update.svg", `Windows updates ${infoTip("Windows updates", "Golds with Keep current on (on their card under Golds) follow the product their ISO was built from. A newer Patch Tuesday build of the same product and base build gives one new ISO with the same editions and language; each following gold is baked again from it with its own settings, then the old ISO goes and older golds beyond the kept number are removed - not ones with linked clones or pinned by a design. The check runs every six hours; the work runs in a maintenance window (Studio settings). A run that failed is tried again in every window, from the step it failed in, until it is through or removed from the list. Pause holds all of it: no window starts, goes on with or tries again a run until Resume - Start now and Retry still work.")}`, meta, `
     <div class="grid-3">
       ${field(`<span class="field-label"><img src="${iconSrc("gold-image.svg")}" alt="">Golds kept per kind${infoTip("Golds kept", "After an update: the newest golds of each kind (image, language, disk size) that stay. 2 keeps the one before as a way back.")}</span>`,
         `<input id="auKeep" type="number" min="1" max="10" value="${s.keep_golds}">`)}
@@ -2863,22 +2875,23 @@ function autoUpdateCard(au) {
     <div class="toggle-grid" style="grid-template-columns:1fr;margin-top:12px">${toggle('id="auPreviews"', `Include preview releases${infoTip("Preview releases", "Off: only the Patch Tuesday release of each month (B). On: also the optional non-security release later in the month. Insider builds are never followed.")}`, !!s.include_previews)}</div>
     <div class="toggle-grid" style="grid-template-columns:1fr;margin-top:12px">${toggle('id="auIsoAfter"', `ISO builds may finish after the window${infoTip("ISO builds after the window", "An ISO build downloads gigabytes and runs DISM for an hour or more. On: one may start until the window ends and finishes after it. Off: one starts only when the time its last build took still fits in the window (2 hours when there is none to go by); otherwise it waits for the next window. A build that has begun always finishes.")}`, s.iso_after_window !== false)}</div>
     <div class="toggle-grid" style="grid-template-columns:1fr;margin-top:12px">${toggle('id="auBakesAfter"', `Gold bakes may finish after the window${infoTip("Gold bakes after the window", "A gold bake is lighter than an ISO build. On: the bakes for an ISO built in the window still start after it ends, until all of them are done. Off: no bake starts after the window - the rest waits for the next one, the new ISO stays.")}`, s.bakes_after_window !== false)}</div>
-    ${auPlanHtml(au.plan)}
+    ${auPlanHtml(au.plan, s.paused)}
     ${following.length ? `<div class="field-group">Keep current</div><div class="table-wrap"><table class="data"><thead><tr><th>Gold</th><th>Image</th><th>Product</th><th>Build</th></tr></thead><tbody>${followRows}</tbody></table></div>` : ""}
     ${runs.length ? `<div class="field-group">Runs</div><div class="table-wrap"><table class="data"><thead><tr><th>Product</th><th>Build</th><th>Release</th><th>Step</th><th>Golds</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : ""}
-    ${actions(`<button class="btn" type="button" id="auCheck"><img src="${iconSrc("update.svg")}" alt=""> Check now</button>`, act("auSave", "save.svg", "Save", true))}`, "", active.length > 0 || !!failed, badge);
+    ${actions(`<button class="btn" type="button" id="auCheck"><img src="${iconSrc("update.svg")}" alt=""> Check now</button>
+      <button class="btn" type="button" id="auPause" data-paused="${s.paused ? 1 : 0}" title="${s.paused ? "The windows update the golds again" : "No window updates a gold until Resume - for a run that keeps failing"}"><img src="${iconSrc(s.paused ? "deploy.svg" : "pause.svg")}" alt=""> ${s.paused ? "Resume" : "Pause"}</button>`, act("auSave", "save.svg", "Save", true))}`, "", active.length > 0 || !!failed, badge);
 }
 
 /* The next window as lanes on a clock: virtio-win and WinPE first when due, the ISO builds
    one after another, the bakes beside them as soon as their ISO is there - each block as long
    as that job took last time (dashed when there is nothing to go by). Past the window's end
    a block is hatched. */
-function auPlanHtml(plan) {
+function auPlanHtml(plan, paused) {
   if (!plan) return "";
   const t0 = new Date(plan.start), len = plan.length;
   const all = [...plan.pre, ...plan.iso, ...plan.bakes.flat()];
   const head = `<div class="plan-head"><b>${plan.open ? "This window" : "Next window"}</b><span>${esc(fmtWhen(plan.start))} to ${esc(clock(new Date(t0.getTime() + len * 1000).toISOString()))}${all.length ? " · times from each job's last run" : ""}</span></div>`;
-  if (!all.length) return `<div class="plan">${head}<p class="hint">Nothing waits for it - no newer build for the golds that keep current.</p></div>`;
+  if (!all.length) return `<div class="plan">${head}<p class="hint">${paused ? "Paused - it updates no gold until Resume." : "Nothing waits for it - no newer build for the golds that keep current."}</p></div>`;
   const last = Math.max(len, ...all.map(b => b.end));
   const hour = 3600, span = Math.ceil(last / hour) * hour;
   const x = v => `${(v / span * 100).toFixed(2)}%`;
@@ -2909,8 +2922,18 @@ function wireAutoUpdate(main) {
   on("auSave", async () => {
     try {
       await api("PUT", "/auto-update", { keep_golds: parseInt($id("auKeep").value, 10) || 1, include_previews: $id("auPreviews").checked, keep_winpe_current: $id("auWinpe").checked,
-        keep_virtio_current: $id("auVirtio").checked, iso_after_window: $id("auIsoAfter").checked, bakes_after_window: $id("auBakesAfter").checked });
+        keep_virtio_current: $id("auVirtio").checked, iso_after_window: $id("auIsoAfter").checked, bakes_after_window: $id("auBakesAfter").checked,
+        paused: $id("auPause").dataset.paused === "1" });
       toast("Saved"); again();
+    }
+    catch (e) { toast(e.message, true); }
+  });
+  // The saved settings with Pause turned - not the form's, whose edits wait for Save.
+  on("auPause", async () => {
+    try {
+      const { settings } = await api("GET", "/auto-update");
+      await api("PUT", "/auto-update", { ...settings, paused: !settings.paused });
+      toast(settings.paused ? "The windows update the golds again" : "Paused - no window updates a gold"); again();
     }
     catch (e) { toast(e.message, true); }
   });

@@ -48,11 +48,14 @@ pub struct AutoUpdateSettings {
     /// The bakes for an ISO built in the window still start after it ends, until all are
     /// done. Off: no bake starts after the window; the rest waits for the next one.
     pub bakes_after_window: bool,
+    /// Pause: no window starts, goes on with or tries again a run of the golds' updates.
+    /// Start now and Retry still do; virtio-win, WinPE and the checks are not held.
+    pub paused: bool,
 }
 
 impl Default for AutoUpdateSettings {
     fn default() -> Self {
-        Self { keep_golds: 1, include_previews: false, keep_winpe_current: true, keep_virtio_current: true, iso_after_window: true, bakes_after_window: true }
+        Self { keep_golds: 1, include_previews: false, keep_winpe_current: true, keep_virtio_current: true, iso_after_window: true, bakes_after_window: true, paused: false }
     }
 }
 
@@ -149,7 +152,8 @@ pub struct Follower {
     pub from: String,
     pub to: Option<String>,
     pub job: Option<String>,
-    /// Why its bake did not give a ready gold - it is not queued again until Retry.
+    /// Why its bake did not give a ready gold - it is not queued again until Retry, or the
+    /// next window's.
     pub failed: Option<String>,
 }
 
@@ -187,7 +191,7 @@ type Kind = (String, &'static str, &'static str, String, u32, u8);
 fn kind(g: &GoldRow) -> Kind {
     // From the ISO's name in the bake options: it outlives the ISO, which a run deletes.
     let channel = options(g).and_then(|o| uup::insider_of_iso(&o.iso)).map(|p| p.id).unwrap_or("");
-    (g.image_id.clone(), golds::release(g).unwrap_or(""), channel, golds::language(g).to_lowercase(), options(g).map(|o| o.disk_gb()).unwrap_or(0), golds::cis_level(g))
+    (g.image_id.clone(), golds::release(g).unwrap_or(""), channel, golds::language(g).to_lowercase(), options(g).map(|o| o.disk_total_gb()).unwrap_or(0), golds::cis_level(g))
 }
 
 fn newer_gold(a: &GoldRow, b: &GoldRow) -> bool {
@@ -852,6 +856,13 @@ async fn tick(app: &AppState, st: &mut State) -> Result<()> {
     if let Some(end) = end {
         let key = end.format("%Y-%m-%dT%H:%M").to_string();
         if pass.end != key {
+            // A failed run is tried again in every window, from the step it failed in - until
+            // it is through, removed from the list, or the updates are paused.
+            if !au.paused {
+                for r in runs.iter_mut().filter(|r| r.step == "failed") {
+                    rewind(&app.db, r, false).await?;
+                }
+            }
             let iso_due = runs.iter().any(|r| r.step == "pending");
             let failed = preflight(app, iso_due).await.err().unwrap_or_default();
             if !failed.is_empty() {
@@ -957,7 +968,7 @@ async fn tick(app: &AppState, st: &mut State) -> Result<()> {
         let mut next = None;
         for (i, r) in runs.iter().enumerate().filter(|(_, r)| r.step == "pending" && r.job_id.is_none() && (r.force != 0 || catalog_wait_over(r))) {
             let fits = au.iso_after_window || left >= last_took(&app.db, "media", "media", &r.product).await.unwrap_or(2 * 3600);
-            if r.force != 0 || (open && fits) {
+            if r.force != 0 || (open && !au.paused && fits) {
                 next = Some(i);
                 break;
             }
@@ -970,14 +981,14 @@ async fn tick(app: &AppState, st: &mut State) -> Result<()> {
     // 6. The bakes: as soon as a run's ISO is there, all of its golds at once - the queue
     // runs them beside the next ISO. After the window only when that is allowed.
     for r in runs.iter_mut().filter(|r| r.step == "bake") {
-        if r.force != 0 || open || au.bakes_after_window {
+        if r.force != 0 || (!au.paused && (open || au.bakes_after_window)) {
             spawn_bakes(app, r).await?;
         }
     }
 
     // 7. A run's cleanup, right after its last bake.
     for r in runs.iter_mut().filter(|r| r.step == "cleanup" && r.job_id.is_none()) {
-        if r.force != 0 || open || au.bakes_after_window {
+        if r.force != 0 || (!au.paused && (open || au.bakes_after_window)) {
             start_step(app, r).await?;
         }
     }
@@ -1067,7 +1078,12 @@ pub async fn plan(app: &AppState) -> serde_json::Value {
     let end = w.open_at(start).unwrap_or(start);
     let au: AutoUpdateSettings = settings::load(&app.db, "auto_update").await.unwrap_or_default();
     let queue: crate::jobs::QueueSettings = settings::load(&app.db, "queue").await.unwrap_or_default();
-    let mut runs: Vec<Run> = list_runs(&app.db).await.unwrap_or_default().into_iter().filter(|r| matches!(r.step.as_str(), "pending" | "iso" | "bake" | "cleanup")).collect();
+    // A failed run is in it as the step the window tries again; paused, no run is.
+    let mut runs: Vec<Run> = if au.paused { Vec::new() } else { list_runs(&app.db).await.unwrap_or_default() };
+    for r in runs.iter_mut().filter(|r| r.step == "failed") {
+        r.step = rewound_step(r).into();
+    }
+    runs.retain(|r| matches!(r.step.as_str(), "pending" | "iso" | "bake" | "cleanup"));
     runs.reverse();
     let block = |label: String, start: i64, secs: Option<i64>, fallback: i64, kind: &str| {
         json!({ "label": label, "start": start, "end": start + secs.unwrap_or(fallback), "known": secs.is_some(), "kind": kind })
@@ -1196,7 +1212,22 @@ pub async fn retry(db: &SqlitePool, id: &str) -> Result<()> {
     if r.step != "failed" {
         bail!("only a failed run can be retried");
     }
-    r.step = r.failed_step.clone().unwrap_or_else(|| "pending".into());
+    rewind(db, &mut r, true).await
+}
+
+/// The step a failed run goes back to: the one it failed in - an ISO build from its start.
+fn rewound_step(r: &Run) -> &'static str {
+    match r.failed_step.as_deref() {
+        Some("bake") => "bake",
+        Some("cleanup") => "cleanup",
+        _ => "pending",
+    }
+}
+
+/// A failed run back at the step it failed in. `force`: it starts as soon as nothing runs
+/// (Retry); without, it is the work of the window that just opened.
+async fn rewind(db: &SqlitePool, r: &mut Run, force: bool) -> Result<()> {
+    r.step = rewound_step(r).into();
     if r.step == "bake" {
         // The follower whose bake failed bakes again.
         let mut fl = r.followers();
@@ -1210,13 +1241,10 @@ pub async fn retry(db: &SqlitePool, id: &str) -> Result<()> {
         }
         r.golds = serde_json::to_string(&fl)?;
     }
-    if r.step == "iso" {
-        r.step = "pending".into();
-    }
     r.error = None;
     r.failed_step = None;
-    r.force = 1;
-    save_run(db, &r).await
+    r.force = force as i64;
+    save_run(db, r).await
 }
 
 /// Drops a finished run from the list (a failed one is then found again by the next check).
@@ -1448,6 +1476,20 @@ mod tests {
         assert!(catalog_wait_over(&run(2, 1, Some(&waiting))));
         assert!(catalog_wait_over(&run(0, 0, None)));
         assert!(!run_too_old(&run(71, 0, None)) && run_too_old(&run(73, 0, None)));
+    }
+
+    #[test]
+    fn a_failed_run_goes_back_to_the_step_it_failed_in() {
+        let failed_in = |step: Option<&str>| Run {
+            id: "r".into(), source_iso: String::new(), product: "ws2025".into(), from_build: String::new(), to_build: String::new(),
+            to_uuid: String::new(), release: String::new(), step: "failed".into(), new_iso: None, golds: "[]".into(), job_id: None,
+            error: None, failed_step: step.map(str::to_owned), force: 0, created_at: String::new(), updated_at: String::new(),
+        };
+        // The night of 2026-11-25: the ISO build failed at its worker VM - built again from the start.
+        assert_eq!(rewound_step(&failed_in(Some("iso"))), "pending");
+        assert_eq!(rewound_step(&failed_in(Some("bake"))), "bake");
+        assert_eq!(rewound_step(&failed_in(Some("cleanup"))), "cleanup");
+        assert_eq!(rewound_step(&failed_in(None)), "pending");
     }
 
     #[test]

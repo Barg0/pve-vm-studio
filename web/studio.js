@@ -103,6 +103,7 @@ const FRESH = {
   "checkpoint.svg": ["host", "Checkpoints on or off", '<g fill="@H"><rect x="3" y="1.6" width="1.9" height="14.8" rx=".9"/><path d="M5.6 2.6h9.6l-2.2 3.4 2.2 3.4H5.6z"/></g>' + S + '<path d="M8.6 4.4h3.4"/></g>'],
   "integration.svg": ["host", "Integration Services — was a gear", '<g fill="@H"><rect x="6" y="1.4" width="1.8" height="4" rx=".9"/><rect x="10.2" y="1.4" width="1.8" height="4" rx=".9"/><path d="M3.8 5.6h10.4v3.2a5.2 5.2 0 0 1-10.4 0z"/><rect x="8.1" y="13.6" width="1.8" height="2.8" rx=".9"/></g>' + S + '<path d="M6.4 8.2h5.2"/></g>'],
   "stop.svg": ["deploy", "Stop - a square: it aborts a running job", '<g fill="@H"><rect x="3.2" y="3.2" width="11.6" height="11.6" rx="1.6"/></g>'],
+  "pause.svg": ["deploy", "Pause - two bars: it holds what would start on its own", '<g fill="@H"><rect x="3.6" y="3.2" width="4" height="11.6" rx="1.2"/><rect x="10.4" y="3.2" width="4" height="11.6" rx="1.2"/></g>'],
   "deploy.svg": ["deploy", "Deploy - a play arrow: it starts the build", '<g fill="@H"><path d="M4.8 2.6v12.8a1 1 0 0 0 1.53.85l10.2-6.4a1 1 0 0 0 0-1.7L6.33 1.75A1 1 0 0 0 4.8 2.6z"/></g>'],
   "start-action.svg": ["host", "Automatic start action", '<g fill="@H"><rect x="1.8" y="1.8" width="14.4" height="14.4" rx="2.4"/></g>' + S + '<path d="M7.4 6.4l4.6 2.6-4.6 2.6z"/><path d="M6 13.6h6"/></g>'],
   "first-boot.svg": ["host", "What happens on first boot", '<g fill="@H"><circle cx="9" cy="9" r="7.2"/></g>' + S + '<path d="M9 4.8v4.4l3 1.9"/></g>'],

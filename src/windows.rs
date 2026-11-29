@@ -377,6 +377,11 @@ pub struct WinBakeOptions {
     /// storage's own property on PVE (LVM-thin and ZFS are thin, LVM thick), not the disk's.
     #[serde(default)]
     pub disk_gb: Option<u32>,
+    /// What `disk_gb` is the size of (New-Vhdx's -VhdSizeIsVolume). On: C: itself - 64 is a
+    /// C: that Explorer shows as 64 GB, on a disk larger by the other partitions. Off, and
+    /// for every gold baked before 2026-11-29: the whole disk.
+    #[serde(default)]
+    pub disk_is_volume: bool,
     /// This bake's disk storage (thin or thick by the storage); None = the bake settings'.
     #[serde(default)]
     pub disk_storage: Option<String>,
@@ -405,6 +410,17 @@ impl WinBakeOptions {
 
     pub fn disk_gb(&self) -> u32 {
         self.disk_gb.unwrap_or(64).clamp(32, 2048)
+    }
+
+    /// C:'s size in GiB when the size asked for is C:'s own - None: the whole disk's.
+    pub fn volume_gb(&self) -> Option<u32> {
+        self.disk_is_volume.then(|| self.disk_gb())
+    }
+
+    /// The disk PVE makes: the size asked for, with the other partitions on top when that
+    /// size is C:'s.
+    pub fn disk_total_gb(&self) -> u32 {
+        self.disk_gb() + if self.disk_is_volume { LAYOUT_GB } else { 0 }
     }
 }
 
@@ -533,8 +549,16 @@ pub fn audit_unattend() -> String {
 }
 
 /// WinPE pass 1: partition, apply, drivers, boot files, the audit-mode answer file.
-pub fn pe1_cmd(img: &WimImage) -> String {
+pub fn pe1_cmd(img: &WimImage, volume_gb: Option<u32>) -> String {
     let vdir = virtio_dir(img);
+    // Windows by its own size, the recovery partition gets the rest of LAYOUT_GB - or
+    // Windows gets the disk and gives the recovery partition its share. A megabyte on top
+    // of the round number: an NTFS volume is a few sectors smaller than its partition and
+    // Explorer rounds down, so exactly 64 GB of partition reads as 63.9 GB.
+    let windows = match volume_gb {
+        Some(gb) => format!("echo create partition primary size={}", gb * 1024 + 1),
+        None => format!("echo create partition primary\necho shrink minimum={WINRE_MB}"),
+    };
     crlf(&format!(
         r#"@echo off
 rem PVE VM Studio WinPE pass 1: partition, apply, virtio drivers, boot files, the
@@ -579,8 +603,7 @@ echo create partition efi size=200
 echo format quick fs=fat32 label=System
 echo assign letter=S
 echo create partition msr size=128
-echo create partition primary
-echo shrink minimum={winre_mb}
+{windows}
 echo format quick fs=ntfs label=Windows
 echo assign letter=W
 echo create partition primary
@@ -630,9 +653,14 @@ goto :eof
 echo PVS-PASS1-FAILED > COM1
 "#,
         index = img.index,
-        winre_mb = WINRE_MB
     ))
 }
+
+/// What a disk is larger by than its C: when the size asked for is C:'s: the EFI system
+/// partition (200 MB), Microsoft reserved (128 MB) and the recovery partition, in whole
+/// GiB - PVE sizes a disk in those. The recovery partition takes what the first two leave:
+/// 2.7 GB.
+pub const LAYOUT_GB: u32 = 3;
 
 /// The recovery partition, behind Windows as Microsoft lays a disk out. WinRE is some 700 MB
 /// by now and its updates (the Safe OS ones) want free space beside it - a partition they do
@@ -1610,7 +1638,7 @@ pub async fn bake(
         // Seeds are small disks now (sata3), not ISOs: built here, attached once the VM exists.
         let audit = audit_cmd(agent, cis.map(|(b, c)| (b.dir, c.level)));
         let mut files: Vec<(String, Vec<u8>)> = vec![
-            ("pvs/pe.cmd".into(), pe1_cmd(img).into_bytes()),
+            ("pvs/pe.cmd".into(), pe1_cmd(img, opt.volume_gb()).into_bytes()),
             ("pvs/audit.xml".into(), audit_unattend().into_bytes()),
             ("pvs/audit.cmd".into(), audit.into_bytes()),
             ("pvs/firstboot.cmd".into(), firstboot_cmd().into_bytes()),
@@ -1646,7 +1674,7 @@ pub async fn bake(
             ("numa", 1),
             ("efidisk0", format!("{}:1,efitype=4m,pre-enrolled-keys=1", p.disk_storage)),
             ("scsihw", "virtio-scsi-single"),
-            ("scsi0", format!("{}:{},discard=on,iothread=1,ssd=1", p.disk_storage, opt.disk_gb())),
+            ("scsi0", format!("{}:{},discard=on,iothread=1,ssd=1", p.disk_storage, opt.disk_total_gb())),
             ("sata0", format!("{winpe_volid},media=cdrom")),
             ("sata1", format!("{},media=cdrom", opt.iso)),
             ("sata2", format!("{virtio_volid},media=cdrom")),
@@ -1847,10 +1875,14 @@ pub async fn bake(
                 }),
                 node,
                 &p.disk_storage,
-                opt.disk_gb(),
+                opt.disk_total_gb(),
             )
             .await;
             let mut manifest = manifest;
+            // New-Vhdx's sidecar key: C:'s own size, when that is what was asked for.
+            if let Some(gb) = opt.volume_gb() {
+                manifest["windowsVolumeGB"] = json!(gb);
+            }
             // CIS: the report kept with the gold (as for Linux), its summary in the manifest
             if let Some(r) = &cis_report {
                 let s = crate::cis::summarize(r)?;
@@ -2335,6 +2367,24 @@ mod tests {
         assert_eq!(server_label("ws2025-datacenter-az-core").as_deref(), Some("Windows Server 2025 Datacenter Core: Azure Edition"));
         assert_eq!(server_label("ws2022-standard-core").as_deref(), Some("Windows Server 2022 Standard Core"));
         assert_eq!(server_label("w11-enterprise"), None);
+    }
+
+    #[test]
+    fn the_size_asked_for_is_the_disk_or_c_itself() {
+        const ASKED: &str = r#"{"iso":"x","index":1,"region":{"locale":"de-DE","keyboard":"de-DE","timezone":"UTC"},"disk_gb":64}"#;
+        let opt = |gb, volume| WinBakeOptions { disk_gb: Some(gb), disk_is_volume: volume, ..serde_json::from_str(ASKED).unwrap() };
+        let img = WimImage::default();
+        // The whole disk: Windows takes it and gives the recovery partition its share.
+        assert_eq!((opt(64, false).disk_total_gb(), opt(64, false).volume_gb()), (64, None));
+        let pe = pe1_cmd(&img, None);
+        assert!(pe.contains("echo create partition primary\r\necho shrink minimum=2048\r\necho format quick fs=ntfs label=Windows"), "{pe}");
+        // C: itself: 64 GiB and a megabyte, on a disk of 67 - the recovery partition gets the rest.
+        assert_eq!((opt(64, true).disk_total_gb(), opt(64, true).volume_gb()), (67, Some(64)));
+        let pe = pe1_cmd(&img, Some(64));
+        assert!(pe.contains("echo create partition primary size=65537\r\necho format quick fs=ntfs label=Windows"), "{pe}");
+        assert!(!pe.contains("shrink"));
+        // A gold from before the choice was there: the whole disk.
+        assert!(!serde_json::from_str::<WinBakeOptions>(ASKED).unwrap().disk_is_volume);
     }
 
     #[test]
