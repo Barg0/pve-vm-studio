@@ -1911,6 +1911,8 @@ pub async fn prepare_windows_bake(app: &AppState, opt: &mut windows::WinBakeOpti
         }
     }
     let image_id = windows::gold_image_id(&img, &opt.edition_upgrade);
+    // Hotpatch is Windows Server 2025's: on any other image the policy is not baked.
+    opt.features.retain(|f| f != "hotpatch" || image_id.starts_with("ws2025-"));
     if let Some(c) = &mut opt.cis
         && c.level > 0
     {
@@ -2636,6 +2638,8 @@ fn arc_for(s: &serde_json::Value, state: &serde_json::Value) -> Option<crate::gu
         subscription_id: f("subscriptionId"),
         resource_group: f("resourceGroup"),
         location: f("location"),
+        software_assurance: p["softwareAssurance"].as_bool().unwrap_or(false),
+        hotpatch: p["hotpatch"].as_bool().unwrap_or(false),
     })
 }
 
@@ -2694,7 +2698,6 @@ fn spec_from_design(s: &serde_json::Value, state: &serde_json::Value, lab_name: 
     // A toggle the card saved as "on" (its checkbox value, before 2026-10-07) is on, as the
     // card showed it.
     let on = |v: &serde_json::Value| v.as_bool().or_else(|| v.as_str().map(|x| x == "on" || x == "true"));
-    let hotpatch = on(&s["hotpatchReady"]) == Some(true) && str_of("imageId").starts_with("ws2025-");
     VmSpec {
         name: str_of("name").to_lowercase(),
         card: str_of("_id"),
@@ -2751,10 +2754,8 @@ fn spec_from_design(s: &serde_json::Value, state: &serde_json::Value, lab_name: 
             })
             .unwrap_or_default(),
         // Azure Local and the Hyper-V role run their own hypervisor (Build-Vms'
-        // Test-ServerWantsNestedVirtualization), Hotpatch needs VBS: nested whatever the
-        // defaults say.
-        hotpatch,
-        nested: str_of("imageId") == "azl" || hotpatch || has_feature("Hyper-V") || if own { s["nestedVirtualization"].as_bool().unwrap_or(hw.nested) } else { hw.nested },
+        // Test-ServerWantsNestedVirtualization): nested whatever the defaults say.
+        nested: str_of("imageId") == "azl" || has_feature("Hyper-V") || if own { s["nestedVirtualization"].as_bool().unwrap_or(hw.nested) } else { hw.nested },
         cpu_type: if cpu_type == "auto" { String::new() } else { cpu_type },
         security_flags: hw.security_flags != "off",
         ksm: hw.ksm,
@@ -2898,6 +2899,10 @@ async fn deploy_lab(State(app): State<AppState>, user: User, Path(id): Path<Stri
         if vms::cis_needs_vbs(&m) {
             spec.nested = true;
             spec.vtpm = true;
+        }
+        // A gold baked Hotpatch ready has VBS on: it runs only with nested virtualization.
+        if vms::hotpatch_gold(&m) {
+            spec.nested = true;
         }
         if let Err(e) = vms::win_cis_hardware_ok(&m, &spec) {
             problems.push(format!("{name}: {e:#}"));

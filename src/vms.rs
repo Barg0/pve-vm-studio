@@ -97,9 +97,6 @@ pub struct VmSpec {
     /// PVE's protection flag once built.
     #[serde(default)]
     pub protection: bool,
-    /// Windows Server 2025: VBS on at first boot and checked to run - ready for Hotpatch.
-    #[serde(default)]
-    pub hotpatch: bool,
     /// Seconds after the node's start before this VM starts (with onboot).
     #[serde(default)]
     pub startup_delay: u32,
@@ -331,6 +328,12 @@ pub async fn get(db: &SqlitePool, id: &str) -> Result<Option<VmRow>> {
 /// policy is set and nothing runs. The Server benchmarks have these in their NG profile only.
 pub fn cis_needs_vbs(manifest: &serde_json::Value) -> bool {
     manifest["cis"]["benchmarkId"].as_str() == Some("w11sa")
+}
+
+/// A Server 2025 gold baked "Hotpatch ready": VBS is on in its SYSTEM hive, and on PVE it runs
+/// only with nested virtualization.
+pub fn hotpatch_gold(manifest: &serde_json::Value) -> bool {
+    manifest["bakeOptions"]["hotpatchReady"].as_bool() == Some(true)
 }
 
 /// VBS under nested virtualization leaves 2 vCPU too slow for Windows' first sign-in: on W11 L1
@@ -937,14 +940,14 @@ async fn deploy_inner(
             if m.iter().any(|l| l.contains("-FAIL ")) {
                 deploy_pass_dism_errors(pve, log, &node, vmid).await;
             }
-            // VBS (W11 CIS) starts only with a boot, like Hotpatch's.
+            // VBS (W11 CIS) starts only with a boot.
             let restart = guest_provision_result(pve, db, log, vm_id, &node, vmid).await?;
             if win && manifest["cis"].is_object() {
                 cis_wait_oobe(pve, &node, vmid).await?;
             }
             if restart || cis_needs_vbs(&manifest) {
                 pr.stage(90.0, 93.0, "restarting");
-                log.run(format!("Restarting - {} asked for it", if cis_needs_vbs(&manifest) && !spec.hotpatch { "CIS (VBS)" } else { restart_reason(spec) })).await;
+                log.run(format!("Restarting - {} asked for it", if cis_needs_vbs(&manifest) { "CIS (VBS)" } else { "a role" })).await;
                 pve.run_task(
                     &format!("/nodes/{}/qemu/{vmid}/status/shutdown", crate::pve::enc(&node)),
                     form![("timeout", "300"), ("forceStop", "1")],
@@ -1014,8 +1017,8 @@ async fn deploy_inner(
             log.warn("Running, but the guest agent reported no address yet").await;
         }
     }
-    if spec.hotpatch && win && agent {
-        hotpatch_check(pve, db, log, vm_id, &node, vmid, &gold.image_id).await;
+    if win && agent && hotpatch_gold(&manifest) {
+        hotpatch_check(pve, log, &node, vmid).await;
     }
     if win && agent && cis_needs_vbs(&manifest) {
         cis_vbs_check(pve, log, &node, vmid).await;
@@ -1160,10 +1163,11 @@ fn guest_manifest(spec: &VmSpec, mac: &str, extra_macs: &[String], join_mode: &s
         // "deferred": GuestProvision registers the join task (research §7).
         "domainJoin": spec.domain_join.as_ref().map(|d| serde_json::json!({ "enabled": true, "mode": join_mode, "domain": d.domain, "ouPath": d.ou })),
         "wingetApps": spec.winget_apps.iter().map(|a| serde_json::json!({ "id": a.id, "override": a.over })).collect::<Vec<_>>(),
-        "hotpatchReady": spec.hotpatch,
+        // softwareAssurance, hotpatch: the guest attests and enrols right after its connect.
         "azureArc": spec.arc.as_ref().map(|a| serde_json::json!({
             "enabled": true, "authMode": a.auth_mode, "subscriptionId": a.subscription_id, "tenantId": a.tenant_id,
             "resourceGroup": a.resource_group, "location": a.location, "servicePrincipalAppId": a.app_id,
+            "softwareAssurance": a.software_assurance, "hotpatch": a.hotpatch,
         })),
     })
 }
@@ -1232,17 +1236,6 @@ async fn guest_provision_result(pve: &Pve, db: &SqlitePool, log: &JobLog, vm_id:
         }
     }
     Ok(st["restartNeeded"].as_bool() == Some(true))
-}
-
-/// Who asks for the restart after GuestProvision: roles and features, Hotpatch (VBS is only
-/// switched on by a boot), or both.
-fn restart_reason(spec: &VmSpec) -> &'static str {
-    let roles = !spec.windows_features.is_empty() || !spec.rsat.is_empty() || spec.app_compat || !spec.client_features.is_empty();
-    match (roles, spec.hotpatch) {
-        (true, true) => "the roles and Hotpatch (VBS)",
-        (false, true) => "Hotpatch (VBS)",
-        _ => "a role",
-    }
 }
 
 /// The VM's notes in PVE: its birth certificate - only what cannot change afterwards: the
@@ -1379,10 +1372,9 @@ async fn cis_vbs_check(pve: &Pve, log: &JobLog, node: &str, vmid: u32) {
     }
 }
 
-/// Hotpatch ready: after the restart, VBS must run (Win32_DeviceGuard status 2) - what
-/// Azure's Hotpatch enrolment checks first. The answer goes onto the VM's record (the card's
-/// status line). A VM that is not ready is still built: the job warns.
-async fn hotpatch_check(pve: &Pve, db: &SqlitePool, log: &JobLog, vm_id: &str, node: &str, vmid: u32, image: &str) {
+/// A VM from a gold baked Hotpatch ready: VBS must run (Win32_DeviceGuard status 2) - what
+/// Azure's Hotpatch enrolment checks first. A VM that is not ready is still built: the job warns.
+async fn hotpatch_check(pve: &Pve, log: &JobLog, node: &str, vmid: u32) {
     let ps = "$d = Get-CimInstance -Namespace root\\Microsoft\\Windows\\DeviceGuard -ClassName Win32_DeviceGuard; $o = Get-CimInstance Win32_OperatingSystem; \"$($d.VirtualizationBasedSecurityStatus)|$($d.SecurityServicesRunning -join ',')|$($o.Version).$((Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion').UBR)\"";
     let mut answer = None;
     // The agent is up before Windows has every service going: a few tries.
@@ -1397,25 +1389,18 @@ async fn hotpatch_check(pve: &Pve, db: &SqlitePool, log: &JobLog, vm_id: &str, n
         }
         tokio::time::sleep(Duration::from_secs(10)).await;
     }
-    let (vbs, running, build) = match answer.as_deref().map(|a| a.split('|').collect::<Vec<_>>()) {
-        Some(p) if p.len() == 3 => (p[0].parse::<u8>().unwrap_or(0), p[1].to_owned(), p[2].trim_start_matches("10.0.").to_owned()),
-        _ => (0, String::new(), String::new()),
+    let (vbs, build) = match answer.as_deref().map(|a| a.split('|').collect::<Vec<_>>()) {
+        Some(p) if p.len() == 3 => (p[0].parse::<u8>().unwrap_or(0), p[2].trim_start_matches("10.0.").to_owned()),
+        _ => (0, String::new()),
     };
-    let ready = vbs == 2;
-    if ready {
-        log.ok(format!("Hotpatch ready: VBS running, build {build} - switch Hotpatch on for it in Azure")).await;
+    if vbs == 2 {
+        log.ok(format!("Hotpatch ready: VBS running, build {build}")).await;
     } else {
         log.warn(format!(
-            "Not Hotpatch ready: VBS {} - {}",
+            "Not Hotpatch ready: VBS {} - the CPU type needs nested virtualization (host or a named model)",
             match vbs { 1 => "configured, not running", 0 => "off", _ => "unknown" },
-            if image.starts_with("ws2025-") { "the CPU type needs nested virtualization (host or a named model)" } else { "Hotpatch needs Windows Server 2025" }
         ))
         .await;
-    }
-    if let Ok(Some(row)) = get(db, vm_id).await {
-        let mut spec: serde_json::Value = serde_json::from_str(&row.spec).unwrap_or_default();
-        spec["hotpatch_result"] = serde_json::json!({ "ready": ready, "vbs": vbs, "running": running, "build": build, "checked": chrono::Utc::now().to_rfc3339() });
-        let _ = sqlx::query("UPDATE vms SET spec = ? WHERE id = ?").bind(spec.to_string()).bind(vm_id).execute(db).await;
     }
 }
 

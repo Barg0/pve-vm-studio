@@ -2333,6 +2333,11 @@ function cisVbsGold(s) {
   const g = s && goldsLoaded() && goldFor(s), m = g ? goldManifest(g) : {};
   return !!(m.cis && m.cis.benchmarkId === "w11sa");
 }
+/* A Server 2025 gold baked "Hotpatch ready" has VBS on: the studio deploys it with nesting. */
+function hotpatchGold(s) {
+  const g = s && goldsLoaded() && goldFor(s), bo = (g ? goldManifest(g) : {}).bakeOptions;
+  return !!(bo && bo.hotpatchReady);
+}
 const CIS_VBS_MIN_CORES = 4;
 const NESTED_VIRT_INFO = "The guest sees the processor's virtualization extensions (Intel VT-x / AMD-V): VBS, Credential Guard, Memory Integrity and Hotpatch need them, and so does a guest that runs Hyper-V itself. Needs host or a named CPU model - x86-64-vX has none to give.";
 /* A VM's hardware as it will be built: its own values under "Override the defaults", else
@@ -2342,7 +2347,7 @@ function hwOf(s) {
   return {
     own,
     cpu: own && s.cpuType ? s.cpuType : d.cpu,
-    nested: nestedVirtRequired(s) || (hotpatchCapable(s) && !!s.hotpatchReady) || cisVbsGold(s) || (own ? (s.nestedVirtualization ?? d.nested) : d.nested),
+    nested: nestedVirtRequired(s) || hotpatchGold(s) || cisVbsGold(s) || (own ? (s.nestedVirtualization ?? d.nested) : d.nested),
     queues: own ? (s.netQueues ?? d.queues !== "off") : d.queues !== "off"
   };
 }
@@ -2426,7 +2431,9 @@ function createAzureArcPrincipal(partial) {
     location: "westeurope",
     authMode: "servicePrincipal",
     servicePrincipalAppId: "",
-    servicePrincipalSecret: ""
+    servicePrincipalSecret: "",
+    softwareAssurance: false,
+    hotpatch: false
   }, partial || {});
   delete a.name;
   return a;
@@ -3969,6 +3976,8 @@ function buildConfig() {
       row.servicePrincipalAppId = a.servicePrincipalAppId || "";
       if (a.servicePrincipalSecret) row.servicePrincipalSecret = a.servicePrincipalSecret;
     }
+    if (a.softwareAssurance) row.softwareAssurance = true;
+    if (a.hotpatch) row.hotpatch = true;
     return row;
   });
 
@@ -5906,32 +5915,6 @@ const wgPick = { sid: null, q: "", hits: [], busy: false, timer: null };
 /* WinGet ships with Windows 11 and Windows Server 2025 with the Desktop Experience - not with
    Server 2022 and older, and not with Server Core. */
 function wingetCapable(s) { const id = String(s.imageId || ""); return !isLinuxServer(s) && (id.startsWith("w11-") || (id.startsWith("ws2025-") && id.endsWith("-desktop"))); }
-/* Extras: what a VM can be made ready for at first boot. Hotpatch - Windows
-   Server 2025 only - turns VBS on and checks it runs after the restart; Hotpatch itself is
-   switched on for the VM in Azure. */
-function hotpatchCapable(s) { return !isLinuxServer(s) && String(s.imageId || "").startsWith("ws2025-"); }
-function renderServerOptionalSection(s) {
-  if (!hotpatchCapable(s)) return "";
-  const open = isNestedOpen(s._id + "-optional", false);
-  const on = !!s.hotpatchReady;
-  const v = typeof liveVm === "function" ? liveVm(s) : null;
-  const r = v && v.spec && v.spec.hotpatch_result;
-  const status = !on || !r ? "" : r.ready
-    ? `<div class="hw-status"><span class="pill status on">Ready</span><span>VBS running · build ${esc(r.build || "")}</span><span class="muted">checked after the first restart</span></div>`
-    : `<div class="hw-status"><span class="pill status warn">Not ready</span><span>VBS ${r.vbs === 1 ? "configured, not running" : "off"}</span><span class="muted">needs host or a named CPU model with nesting</span></div>`;
-  return `<div class="section collapsible ${open ? "" : "collapsed"}">
-    <div class="section-head" data-nested="${esc(s._id)}-optional">
-      <span class="section-chevron">${chevron()}</span><img src="${iconSrc("extras.svg")}" alt=""> Extras
-      <span class="section-meta">${on ? "Hotpatch ready" : "none"}</span>
-    </div>
-    <div class="section-body">
-      <div class="toggle-grid hw-toggles">
-        ${toggle(`data-s="${esc(s._id)}" data-k="hotpatchReady"`, `Hotpatch ready${infoTip("Hotpatch ready", "Windows Server 2025 Standard and Datacenter: VBS is turned on at first boot and checked to run after the restart - the VM is then ready for Hotpatch, which is switched on for it in Azure (Azure Arc). Turns nested virtualization on for this VM; costs about 3% of one core at idle (measured on PVE 9.2).")}`, on)}
-      </div>
-      ${status}
-    </div>
-  </div>`;
-}
 function renderServerWingetSection(s) {
   // Linux and Server Core have no WinGet: no section at all (apps chosen before stay
   // in the design, but nothing installs them - see the manifest).
@@ -6633,8 +6616,8 @@ function renderServerCard(s) {
                 </div>
                 <div class="toggle-grid hw-toggles">
                   ${toggle(`data-s="${esc(s._id)}" data-k="nestedVirtualization"`, `Nested virtualization${infoTip("Nested virtualization", NESTED_VIRT_INFO)}`,
-                    hw.nested, !hw.own || nestedVirtRequired(s) || (hotpatchCapable(s) && !!s.hotpatchReady),
-                    nestedVirtRequired(s) ? `Required by ${findImage(s.imageId).requiresNestedVirt ? esc(findImage(s.imageId).label) : "the Hyper-V role"} — it runs its own hypervisor.` :(hotpatchCapable(s) && s.hotpatchReady ? "Required by Hotpatch ready" : ""))}
+                    hw.nested, !hw.own || nestedVirtRequired(s) || hotpatchGold(s),
+                    nestedVirtRequired(s) ? `Required by ${findImage(s.imageId).requiresNestedVirt ? esc(findImage(s.imageId).label) : "the Hyper-V role"} — it runs its own hypervisor.` :(hotpatchGold(s) ? "Required by the gold - it is baked Hotpatch ready" : ""))}
                   ${toggle(`data-s="${esc(s._id)}" data-k="netQueues"`, `Network queues${infoTip("Network queues", "One queue per vCPU (8 at most) for a server. Windows clients keep one.")}`, hw.queues, !hw.own)}
                 </div>
               </div>
@@ -6766,7 +6749,6 @@ function renderServerCard(s) {
       </div>`}
 
       ${renderServerWingetSection(s)}
-      ${renderServerOptionalSection(s)}
       ${renderServerRolesSection(s)}
       ${renderServerAppsSection(s)}
 
@@ -7336,6 +7318,10 @@ function renderAzureArcBlade() {
               ${field("Service principal App ID", `<input data-arcp="${esc(a._id)}" data-ak="servicePrincipalAppId" value="${esc(a.servicePrincipalAppId||"")}" placeholder="Application (client) ID" autocomplete="off" class="${inv(`arc:${a._id}:servicePrincipalAppId`)}"${invAria(`arc:${a._id}:servicePrincipalAppId`)}>`)}
               ${field("Service principal secret", `<input type="password" data-arcp="${esc(a._id)}" data-ak="servicePrincipalSecret" value="${esc(a.servicePrincipalSecret||"")}" placeholder="Client secret" autocomplete="new-password" class="${inv(`arc:${a._id}:servicePrincipalSecret`)}"${invAria(`arc:${a._id}:servicePrincipalSecret`)}>
                 <span class="hint">Stored in the studio; each VM gets it on its seed and the seed is deleted after the first boot.</span>`)}
+            </div>
+            <div class="toggle-grid" style="grid-template-columns:1fr;margin-top:12px">
+              ${toggle(`data-arcp="${esc(a._id)}" data-ak="softwareAssurance"`, `Azure benefits for Windows Server${infoTip("Azure benefits for Windows Server", "Attests Software Assurance for every Windows Server VM this principal onboards. That activates Windows Server Management enabled by Azure Arc: Update Manager, Change Tracking and Inventory, Machine Configuration, Windows Admin Center in Azure, Best Practices Assessment and more at no extra cost. Turning it on is your attestation - only do so when the licences have active Software Assurance or are subscription licences. The VM must be activated with a real licence; evaluation editions are not eligible. The service principal needs the extra licenseProfiles role from the README. Linux and Windows 11 VMs are skipped.")}`, !!a.softwareAssurance)}
+              ${toggle(`data-arcp="${esc(a._id)}" data-ak="hotpatch"`, `Enrol in Hotpatch${infoTip("Enrol in Hotpatch", "Enrols every Windows Server 2025 Standard or Datacenter VM this principal onboards in Hotpatch, right after the connect - security updates then install without a restart, apart from the baseline months. Azure wants Virtualization-based Security running, so the gold must be baked with Hotpatch ready (Golds, the bake form's policies); a VM without is onboarded and left unenrolled, with a warning in its log. The service principal needs the extra licenseProfiles role from the README. Azure Edition has Hotpatch without Arc; other Windows versions and Linux are skipped.")}`, !!a.hotpatch)}
             </div>
             <div class="section-head" style="margin:14px 0 6px">Attach virtual machines</div>
             ${ai === 0 ? `<div class="toggle-grid" style="grid-template-columns:1fr;margin-bottom:10px">
@@ -9995,7 +9981,7 @@ document.getElementById("main").addEventListener("input", e => {
     const a = state.azureArcPrincipals.find(x => x._id === arcpId);
     const ak = e.target.getAttribute("data-ak");
     if (a && ak) {
-      a[ak] = e.target.value;
+      a[ak] = e.target.type === "checkbox" ? e.target.checked : e.target.value;
       if (["subscriptionId", "tenantId", "resourceGroup", "servicePrincipalAppId", "servicePrincipalSecret"].includes(ak)) {
         liveValidateRequired(e.target);
       }
@@ -10348,7 +10334,7 @@ document.getElementById("main").addEventListener("change", e => {
     const a = state.azureArcPrincipals.find(x => x._id === arcpChange);
     const ak = e.target.getAttribute("data-ak");
     if (a && ak) {
-      a[ak] = e.target.value;
+      a[ak] = e.target.type === "checkbox" ? e.target.checked : e.target.value;
       if (ak === "authMode") scheduleRender();
     }
     return;
@@ -10549,7 +10535,7 @@ document.getElementById("main").addEventListener("change", e => {
       else if (k === "prefixLength") s.prefixLength = Number(e.target.value) || 24;
       else if (k === "switchName" || k === "experience") s[k] = e.target.value;
       else if (e.target.tagName === "SELECT") s[k] = e.target.value;
-      // Any other toggle (Hotpatch ready, network queues): ticked or not, never its value.
+      // Any other toggle (network queues): ticked or not, never its value.
       else if (e.target.type === "checkbox") { s[k] = e.target.checked; scheduleRender(); }
     }
   }

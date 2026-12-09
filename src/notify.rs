@@ -301,6 +301,7 @@ fn bake_option_label(k: &str) -> &str {
         "rdp" => "Remote Desktop",
         "ping" => "Answer ping",
         "suppressServerManagerAtLogon" => "No Server Manager at logon",
+        "hotpatchReady" => "Hotpatch ready",
         "blockSignInInputMethods" => "Fixed sign-in keyboard",
         "suppressWelcomeExperience" => "No welcome experience",
         "suppressFirstSignInAnimation" => "No first sign-in animation",

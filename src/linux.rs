@@ -924,6 +924,8 @@ mod tests {
                     subscription_id: "s".into(),
                     resource_group: "rg".into(),
                     location: "westeurope".into(),
+                    software_assurance: false,
+                    hotpatch: false,
                 }),
                 cis: false,
                 ssh_listen: "10.0.0.5".into(),

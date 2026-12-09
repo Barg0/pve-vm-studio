@@ -425,7 +425,8 @@ impl WinBakeOptions {
 }
 
 /// One of New-Vhdx's offline policies (doc §4): its id, the toggle's label, where it applies
-/// ("" every image, "client", "server", "desktop" = every image but Server Core) and the tip.
+/// ("" every image, "client", "server", "server2025", "desktop" = every image but Server Core)
+/// and the tip.
 pub struct WinFeature {
     pub id: &'static str,
     pub label: &'static str,
@@ -441,6 +442,8 @@ pub static WIN_FEATURES: &[WinFeature] = &[
         tip: "Inbound ICMPv4 and ICMPv6 echo requests allowed in the firewall." },
     WinFeature { id: "svrmgr", label: "No Server Manager at logon", scope: "server",
         tip: "Machine policy DoNotOpenAtLogon: Server Manager no longer opens by itself when an administrator signs in." },
+    WinFeature { id: "hotpatch", label: "Hotpatch ready", scope: "server2025",
+        tip: "Virtualization-based Security on (EnableVirtualizationBasedSecurity and RequirePlatformSecurityFeatures 1, Microsoft's documented switch): VBS runs from the first boot of every VM made from the gold, which Hotpatch needs. Such a VM is deployed with nested virtualization; that costs about 3% of one core at idle (measured on PVE 9.2). Hotpatch itself is enrolled through Azure Arc - \"Enrol in Hotpatch\" on the Arc principal." },
     WinFeature { id: "preferipv4", label: "Prefer IPv4", scope: "",
         tip: "DisabledComponents 0x20 (Tcpip6 parameters): Windows prefers IPv4 over IPv6 - ::ffff:0:0/96 ranks above ::/0 in its prefix policies - and IPv6 stays on. Microsoft's recommendation instead of turning IPv6 off. Check on a VM with: netsh interface ipv6 show prefixpolicies." },
     WinFeature { id: "signinkeyboard", label: "Fixed sign-in keyboard", scope: "",
@@ -867,6 +870,15 @@ echo PVS-POLICY ping > COM1
     }
     if has("svrmgr") && !client {
         p += "reg add \"HKLM\\KSOFT\\Policies\\Microsoft\\Windows\\Server\\ServerManager\" /v DoNotOpenAtLogon /t REG_DWORD /d 1 /f > COM1 2>&1\necho PVS-POLICY svrmgr > COM1\n";
+    }
+    // New-Vhdx's Set-OfflineHotpatchReady: in the gold the two values are there before the
+    // first boot, so a VM starts VBS without the restart a first-boot write costs. Server 2025
+    // only - start_windows_bake drops the id for any other image.
+    if has("hotpatch") && !client {
+        for v in ["EnableVirtualizationBasedSecurity", "RequirePlatformSecurityFeatures"] {
+            p += &format!("reg add \"HKLM\\KSYS\\ControlSet001\\Control\\DeviceGuard\" /v {v} /t REG_DWORD /d 1 /f > COM1 2>&1\n");
+        }
+        p += "echo PVS-POLICY hotpatch > COM1\n";
     }
     if has("signinkeyboard") {
         p += "reg add \"HKLM\\KSOFT\\Policies\\Microsoft\\Control Panel\\International\" /v BlockUserInputMethodsForSignIn /t REG_DWORD /d 1 /f > COM1 2>&1\necho PVS-POLICY signinkeyboard > COM1\n";
@@ -1839,6 +1851,9 @@ pub async fn bake(
                 bake_options["disableSearchBoxSuggestions"] = json!(has("searchsuggest"));
             } else {
                 bake_options["suppressServerManagerAtLogon"] = json!(has("svrmgr"));
+                if id.starts_with("ws2025-") {
+                    bake_options["hotpatchReady"] = json!(has("hotpatch"));
+                }
             }
             let manifest = golds::complete_manifest(
                 gold_id,
@@ -2426,6 +2441,15 @@ mod tests {
     fn prefer_ipv4_is_bit_0x20() {
         let p = pass2_policies(&["preferipv4".into()], false, true);
         assert!(p.contains(r#"Tcpip6\Parameters" /v DisabledComponents /t REG_DWORD /d 32 "#));
+    }
+
+    #[test]
+    fn hotpatch_ready_turns_vbs_on_in_the_system_hive() {
+        let p = pass2_policies(&["hotpatch".into()], false, true);
+        for v in ["EnableVirtualizationBasedSecurity", "RequirePlatformSecurityFeatures"] {
+            assert!(p.contains(&format!(r#"reg add "HKLM\KSYS\ControlSet001\Control\DeviceGuard" /v {v} /t REG_DWORD /d 1 "#)));
+        }
+        assert!(!pass2_policies(&["hotpatch".into()], true, false).contains("DeviceGuard"));
     }
 
     #[test]

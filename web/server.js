@@ -1058,7 +1058,7 @@ function goldBuildHtml(g, build) {
     : `<span class="gold-build">${esc(build)}</span>`;
 }
 const ACTIVATION = { "kms-client": "KMS client key (GVLK)", preview: "Insider preview key", retail: "Retail key", mak: "MAK", none: "None" };
-const BAKE_OPTION = { rdp: "Remote Desktop", ping: "Answers ping", suppressServerManagerAtLogon: "No Server Manager at sign-in",
+const BAKE_OPTION = { rdp: "Remote Desktop", ping: "Answers ping", suppressServerManagerAtLogon: "No Server Manager at sign-in", hotpatchReady: "Hotpatch ready",
   blockSignInInputMethods: "Fixed sign-in keyboard", suppressWelcomeExperience: "No welcome experience", disableSpotlight: "No Spotlight", suppressFirstSignInAnimation: "No first sign-in animation",
   edgeBaseline: "Edge baseline", preferIPv4: "Prefer IPv4", preventDeviceEncryption: "No auto device encryption", vmPowerPlan: "VM power plan", disableSearchBoxSuggestions: "No search box suggestions" };
 const shortHash = h => h ? `${h.slice(0, 8)}…${h.slice(-4)}` : "";
@@ -1515,7 +1515,7 @@ async function bladeGolds(main, stale) {
     const m = goldManifest(g);
     if (g.os === "windows") {
       const bo = m.bakeOptions;
-      const policies = bo ? [["rdp", "rdp"], ["ping", "ping"], ["blockSignInInputMethods", "signinkeyboard"], ["suppressServerManagerAtLogon", "svrmgr"],
+      const policies = bo ? [["rdp", "rdp"], ["ping", "ping"], ["blockSignInInputMethods", "signinkeyboard"], ["suppressServerManagerAtLogon", "svrmgr"], ["hotpatchReady", "hotpatch"],
         ["suppressWelcomeExperience", "welcome"], ["disableSpotlight", "spotlight"], ["suppressFirstSignInAnimation", "firstlogon"], ["edgeBaseline", "edge"], ["preferIPv4", "preferipv4"], ["disableSearchBoxSuggestions", "searchsuggest"],
         // A gold from before these two were toggles had both, always.
         ["preventDeviceEncryption", "noencrypt", true], ["vmPowerPlan", "power", true]].filter(([k, , was]) => bo[k] ?? was).map(([, f]) => f) : m.policies;
@@ -1582,7 +1582,8 @@ const winPolicyToggle = (f, more) => toggle(`id="wiF_${esc(f.id)}"`, `${esc(f.la
 function winPolicies(info) {
   const img = info.images.find(i => i.index === winForm.index) || info.images[0] || {};
   const kind = img.installation_type === "Client" ? "client" : "server";
-  return info.features.filter(f => !f.scope || f.scope === kind || (f.scope === "desktop" && img.installation_type !== "Server Core"));
+  return info.features.filter(f => !f.scope || f.scope === kind || (f.scope === "desktop" && img.installation_type !== "Server Core")
+    || (f.scope === "server2025" && String(img.image_id || "").startsWith("ws2025-")));
 }
 
 /* Editions Microsoft licenses for its own clouds only (New-Vhdx's note on the Hyper-V path):

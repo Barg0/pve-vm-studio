@@ -268,6 +268,43 @@ the VM starts for real.
 
 <p><img src=".github/assets/video/deploy.webp" alt="Deploy: preflight OK, four VMs built, one to build"></p>
 
+### <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/icons/arc-dark.png"><img src=".github/assets/icons/arc-light.png" width="18" alt="" align="absmiddle"></picture> Azure Arc: benefits and Hotpatch
+
+Two toggles on an Arc principal act right after a VM's connect, in one call:
+
+- **Azure benefits for Windows Server** attests Software Assurance for every Windows Server VM
+  the principal onboards. That activates
+  [Windows Server Management enabled by Azure Arc](https://learn.microsoft.com/azure/azure-arc/servers/windows-server-management-overview).
+  The tick is your attestation: the licences need active Software Assurance or must be
+  subscription licences, and the VM must be activated with a real licence. Linux and
+  Windows 11 VMs are skipped.
+- **Enrol in Hotpatch** enrols every Windows Server 2025 Standard or Datacenter VM. Azure wants
+  Virtualization-based Security running, so bake the gold with the **Hotpatch ready** policy:
+  VBS then runs from the first boot, and the studio deploys such a VM with nested
+  virtualization (the CPU type must be host or a named model). A VM where VBS is not running
+  is onboarded, left unenrolled and named in the job log.
+
+A refused call is logged and holds nothing up. The service principal needs one role more than
+onboarding for either toggle:
+
+```bash
+# The Onboarding role cannot write a licence profile, and the built-in role that can also
+# deletes machines and runs commands.
+az role definition create --role-definition '{
+  "Name": "Arc Windows Server Benefits Attestation",
+  "Description": "Attest Software Assurance and enrol in Hotpatch on Arc-enabled servers.",
+  "Actions": [
+    "Microsoft.HybridCompute/machines/licenseProfiles/read",
+    "Microsoft.HybridCompute/machines/licenseProfiles/write"
+  ],
+  "AssignableScopes": ["/subscriptions/<subscriptionId>"]
+}'
+az role assignment create \
+  --assignee <appId> \
+  --role "Arc Windows Server Benefits Attestation" \
+  --scope "/subscriptions/<subscriptionId>/resourceGroups/<resourceGroup>"
+```
+
 ### <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/icons/password-dark.png"><img src=".github/assets/icons/password-light.png" width="18" alt="" align="absmiddle"></picture> Passwords
 
 Every VM gets a generated password (16, 32 or 64 characters, set in VM settings).

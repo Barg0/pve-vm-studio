@@ -35,6 +35,12 @@ pub struct AzureArc {
     pub subscription_id: String,
     pub resource_group: String,
     pub location: String,
+    /// Azure benefits: attest Software Assurance for a Windows Server VM after its connect.
+    #[serde(default)]
+    pub software_assurance: bool,
+    /// Enrol a Windows Server 2025 VM in Hotpatch, where VBS runs (a gold baked Hotpatch ready).
+    #[serde(default)]
+    pub hotpatch: bool,
 }
 
 /// 'value' for sh, with any ' inside closed, escaped and reopened.
