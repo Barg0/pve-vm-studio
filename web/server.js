@@ -3014,11 +3014,12 @@ async function bladeMedia(main, stale) {
       <span class="pill">Bakes run on ${esc(r.node || "?")}</span>
     </div>
     ${gsCard("md-isos", "iso-media.svg", "Windows ISOs", isos.error ? "could not be read" : `${isos.isos.length} on ${esc(isos.node || "")}`, isos.error ? warnBanner(esc(isos.error)) : isos.isos.length ? `
-      <div class="table-wrap"><table class="data"><thead><tr><th>ISO</th><th>Storage</th><th>Size</th><th>Studio can read it</th><th>Golds</th><th></th></tr></thead><tbody>
+      <div class="table-wrap"><table class="data"><thead><tr><th>ISO</th><th>Storage</th><th>Size</th><th>Studio can read it</th><th>Golds</th><th>Keep current${infoTip("Keep current", "On an ISO built under Windows media: every newer build of its product (the same rules as for golds - Image settings → Windows updates) gives a new ISO with the same editions and language in a maintenance window, and this one goes. It needs no gold; golds baked from it with Keep current on are baked again as before.")}</th><th></th></tr></thead><tbody>
       ${isos.isos.map(i => `<tr><td><div class="name-cell"><img src="${iconSrc("iso-media.svg")}" alt=""><b>${esc(i.file)}</b>${pe.source_iso === i.volid ? ' <span class="pill">WinPE source</span>' : ""}${ISO_KIND_TAG[i.kind] ? ` <span class="pill">${ISO_KIND_TAG[i.kind]}</span>` : ""}</div></td>
         <td class="mono">${esc(i.storage)}</td><td class="mono">${gib(i.size)} GiB</td><td>${pillOn(i.readable ? "yes" : "no", i.readable)}</td>
         <td>${usedBy(i.volid)}</td>
-        <td class="row-actions">${i.readable && i.kind === "windows" ? `<button class="btn sm" type="button" data-iso-bake="${esc(i.volid)}"><img src="${iconSrc("gold-image.svg")}" alt=""> Bake a gold</button>` : ""}${pe.volid === i.volid
+        <td>${i.keep_current == null ? "" : toggle(`data-iso-keep="${esc(i.volid)}" aria-label="Keep ${esc(i.file)} current"`, "", i.keep_current)}</td>
+        <td class="row-actions">${i.readable ? `<a class="btn icon sm" style="text-decoration:none" href="/api/windows/isos/download?volid=${encodeURIComponent(i.volid)}" download title="Download this ISO" aria-label="Download ${esc(i.file)}">${downloadIcon()}</a>` : ""}${i.readable && i.kind === "windows" ? `<button class="btn sm" type="button" data-iso-bake="${esc(i.volid)}"><img src="${iconSrc("gold-image.svg")}" alt=""> Bake a gold</button>` : ""}${pe.volid === i.volid
           ? `<button class="btn icon sm" type="button" disabled title="The WinPE every Windows bake boots - build another WinPE first" aria-label="Delete - the WinPE in use">${trashIcon()}</button>`
           : `<button class="btn icon sm danger-text" type="button" data-iso-delete="${esc(i.volid)}" title="Delete this ISO" aria-label="Delete ${esc(i.file)}">${trashIcon()}</button>`}</td></tr>`).join("")}
       </tbody></table></div>
@@ -3074,6 +3075,10 @@ async function bladeMedia(main, stale) {
   }));
   main.querySelectorAll("[data-iso-bake]").forEach(b => b.addEventListener("click", () => {
     winForm.iso = b.dataset.isoBake; winForm.index = null; winForm.edition = ""; openBake("windows");
+  }));
+  main.querySelectorAll("[data-iso-keep]").forEach(c => c.addEventListener("change", async () => {
+    try { await api("POST", "/media/isos/keep-current", { volid: c.dataset.isoKeep, on: c.checked }); toast(c.checked ? "Keeps current - built again from newer builds in a maintenance window" : "Stays on its build"); }
+    catch (e) { toast(e.message, true); c.checked = !c.checked; }
   }));
   main.querySelectorAll("[data-pe-from]").forEach(b => b.addEventListener("click", () => { mediaUi.peFrom = b.dataset.peFrom; renderServerBlade("media", main); }));
   if (mediaUi.peFrom === "uup") fillUupPickers(stale);

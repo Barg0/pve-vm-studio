@@ -232,6 +232,9 @@ settings, deletes the old ISO and removes golds beyond the number you keep (2 by
 one with linked clones or one a design pins). It never leaves the branch: same product, same base
 build, no previews unless you allow them, never Insider builds.
 
+An ISO can keep current without a gold: switch **Keep current** on in its row under
+**Media → Windows ISOs**. The same row downloads the ISO.
+
 <p><img src=".github/assets/video/keep-current.webp" alt="Two Windows Server 2025 golds with Keep current switched on"></p>
 
 **Media → Windows updates** shows what follows what, the runs and their state, with **Start now**

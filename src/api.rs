@@ -90,6 +90,7 @@ pub fn router() -> Router<AppState> {
         .route("/settings/worker/downloads", axum::routing::delete(clear_downloads))
         .route("/virtio/fetch", post(fetch_virtio))
         .route("/windows/isos", get(windows_isos).delete(delete_windows_iso))
+        .route("/windows/isos/download", get(download_windows_iso))
         .route("/windows/images", get(windows_images))
         .route("/golds/windows", post(start_windows_bake))
         .route("/winpe", get(get_winpe))
@@ -102,6 +103,7 @@ pub fn router() -> Router<AppState> {
         .route("/media/size", get(media_size))
         .route("/media/build", post(media_build))
         .route("/media/isos", get(media_isos))
+        .route("/media/isos/keep-current", post(set_iso_keep_current))
         .route("/studio/version", get(studio_version))
         .route("/studio/update", post(studio_update))
         .route("/settings/update", get(get_update_settings).put(put_update_settings))
@@ -1745,6 +1747,7 @@ async fn windows_isos(State(app): State<AppState>, _user: User) -> ApiResult<imp
     let res = app.pve.resources().await?;
     let pe: winpe::WinPe = settings::load(&app.db, "winpe").await?;
     let fod: fod::FodSettings = settings::load(&app.db, "fod").await?;
+    let built: Vec<media::MediaIso> = settings::load(&app.db, "media_isos").await.unwrap_or_default();
     let mut out = Vec::new();
     for s in res.iter().filter(|r| r.kind == "storage" && r.node.as_deref() == Some(&p.node) && r.has_content("iso")) {
         let storage = s.storage.clone().unwrap_or_default();
@@ -1764,10 +1767,37 @@ async fn windows_isos(State(app): State<AppState>, _user: User) -> ApiResult<imp
             } else {
                 "windows"
             };
-            out.push(json!({ "volid": v.volid, "file": file, "size": v.size, "storage": storage, "readable": readable, "kind": kind }));
+            // Keep current is for an ISO the studio built from a product with a build line
+            // of its own: null for every other.
+            let keep = built.iter().find(|m| m.volid == v.volid).filter(|m| uup::product(&m.product).is_some_and(|p| p.listed)).map(|m| m.keep_current);
+            out.push(json!({ "volid": v.volid, "file": file, "size": v.size, "storage": storage, "readable": readable, "kind": kind, "keep_current": keep }));
         }
     }
     Ok(Json(json!({ "node": p.node, "isos": out, "iso_root": app.config.iso_root })))
+}
+
+/// An ISO of the Media list as a download, read through the studio's mount. Never one of
+/// the studio's seeds (pvs-): they carry a VM's passwords.
+// shortcut: no Range support, so a broken download starts over; add it when resume matters.
+async fn download_windows_iso(State(app): State<AppState>, user: User, axum::extract::Query(q): axum::extract::Query<IsoQuery>) -> ApiResult<impl IntoResponse> {
+    let path = iso_path(&app, &q.volid).ok_or_else(|| ApiError::bad_request("not an ISO volume"))?;
+    let file = path.file_name().and_then(|f| f.to_str()).unwrap_or_default().replace('"', "");
+    if !file.ends_with(".iso") || file.starts_with("pvs-") {
+        return Err(ApiError::bad_request("not an ISO the studio hands out"));
+    }
+    user.require(&app, &format!("/storage/{}", q.volid.split(':').next().unwrap_or_default()), "Datastore.Audit").await?;
+    let f = tokio::fs::File::open(&path).await.map_err(|_| ApiError::not_found(format!("the studio cannot read {}", q.volid)))?;
+    let len = f.metadata().await.map(|m| m.len()).unwrap_or(0);
+    let body = axum::body::Body::from_stream(tokio_util::io::ReaderStream::with_capacity(f, 1 << 20));
+    tracing::info!("{} downloads ISO {}", user.session.user, q.volid);
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, "application/octet-stream".to_owned()),
+            (axum::http::header::CONTENT_LENGTH, len.to_string()),
+            (axum::http::header::CONTENT_DISPOSITION, format!("attachment; filename=\"{file}\"")),
+        ],
+        body,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -3058,6 +3088,26 @@ async fn set_keep_current(State(app): State<AppState>, user: User, Path(id): Pat
     }
     opt.keep_current = q.on;
     sqlx::query("UPDATE golds SET options = ? WHERE id = ?").bind(serde_json::to_string(&opt).unwrap_or_default()).bind(&id).execute(&app.db).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct IsoKeepCurrent {
+    volid: String,
+    on: bool,
+}
+
+/// Keep current on an ISO the studio built: it follows its product, golds or not.
+async fn set_iso_keep_current(State(app): State<AppState>, user: User, Json(q): Json<IsoKeepCurrent>) -> ApiResult<impl IntoResponse> {
+    user.require(&app, "/vms", "VM.Allocate").await?;
+    if q.on {
+        let isos = live_media_isos(&app).await;
+        let iso = isos.iter().find(|i| i.volid == q.volid).ok_or_else(|| ApiError::bad_request("Only ISOs built under Windows media know their product"))?;
+        if !uup::product(&iso.product).is_some_and(|p| p.listed) {
+            return Err(ApiError::bad_request("This ISO's product has no build line to follow"));
+        }
+    }
+    autoupdate::set_iso_keep_current(&app.db, &q.volid, q.on).await.map_err(|e| ApiError::bad_request(format!("{e:#}")))?;
     Ok(StatusCode::NO_CONTENT)
 }
 

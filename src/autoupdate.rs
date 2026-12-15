@@ -263,7 +263,22 @@ pub async fn tracks(app: &AppState) -> Result<Vec<(MediaIso, Vec<GoldRow>)>> {
             None => out.push((iso, vec![g])),
         }
     }
+    // An ISO with Keep current of its own follows too, with or without golds.
+    for iso in isos.into_iter().filter(|i| i.keep_current && uup::product(&i.product).is_some_and(|p| p.listed)) {
+        if !out.iter().any(|(i, _)| i.volid == iso.volid) {
+            out.push((iso, Vec::new()));
+        }
+    }
     Ok(out)
+}
+
+/// Keep current on an ISO the studio built (Media → Windows ISOs).
+pub async fn set_iso_keep_current(db: &SqlitePool, volid: &str, on: bool) -> Result<()> {
+    let mut list: Vec<MediaIso> = settings::load(db, "media_isos").await.unwrap_or_default();
+    let iso = list.iter_mut().find(|i| i.volid == volid).ok_or_else(|| anyhow!("{volid} is not an ISO the studio built"))?;
+    iso.keep_current = on;
+    settings::save(db, "media_isos", &list).await?;
+    Ok(())
 }
 
 // ---- the check ----
@@ -405,6 +420,12 @@ async fn settle(app: &AppState, run: &mut Run) -> Result<()> {
             let new = src.iter().find(|i| i.uuid == run.to_uuid && old.as_ref().is_none_or(|o| o.lang.eq_ignore_ascii_case(&i.lang)));
             match new {
                 Some(n) => {
+                    // The ISO's own Keep current moves on to its successor - the old one
+                    // must not be found again should its cleanup leave it behind.
+                    if old.as_ref().is_some_and(|o| o.keep_current) {
+                        set_iso_keep_current(&app.db, &n.volid, true).await?;
+                        set_iso_keep_current(&app.db, &run.source_iso, false).await?;
+                    }
                     run.new_iso = Some(n.volid.clone());
                     run.step = "bake".into();
                 }
@@ -1280,20 +1301,24 @@ fn gold_row(g: &GoldRow, state: Option<(Tone, &str)>) -> mail::Row {
 }
 
 async fn mail_found(app: &AppState, run: &Run, p: &uup::Product, iso: &MediaIso, followers: &[GoldRow]) {
+    // An ISO that keeps current on its own has no golds to tell of.
+    let (what, was_sub) = if followers.is_empty() { ("the ISO is built", "the ISO now") } else { ("golds update", "in the golds now") };
     let mut r = Report::new(
-        format!("{} {} available - golds update in the next window", p.name, run.to_build),
+        format!("{} {} available - {what} in the next window", p.name, run.to_build),
         "update",
         format!("{} {} is available", p.name, run.to_build),
         "FOUND",
         Tone::Accent,
     );
     r.subtitle = format!("{} · builds in the next maintenance window", run.release);
-    r.compare = Some(mail::Compare { was: run.from_build.clone(), was_sub: "in the golds now".into(), now: run.to_build.clone(), now_sub: run.release.clone() });
+    r.compare = Some(mail::Compare { was: run.from_build.clone(), was_sub: was_sub.into(), now: run.to_build.clone(), now_sub: run.release.clone() });
     let mut rows = Vec::new();
     for g in followers {
         rows.push(gold_row(g, None));
     }
-    r.sections.push(mail::Section { title: "Golds that follow".into(), icon: "gold-image", rows, ..Default::default() });
+    if !rows.is_empty() {
+        r.sections.push(mail::Section { title: "Golds that follow".into(), icon: "gold-image", rows, ..Default::default() });
+    }
     r.sections.push(notify::section("Details", "first-boot", vec![
         mono("ISO", iso.volid.clone()).icon("iso-media"),
         fact("Editions", iso.editions.join(", ")).icon("first-boot"),
@@ -1428,7 +1453,8 @@ fn cap(s: &str) -> String {
 
 async fn mail_done(app: &AppState, run: &Run) {
     let p = uup::product(&run.product).map(|p| p.name).unwrap_or("Windows");
-    let mut r = Report::new(format!("{p} golds updated to {}", run.to_build), "update", format!("Updated to {}", run.to_build), "DONE", Tone::Success);
+    let what = if run.followers().is_empty() { "ISO" } else { "golds" };
+    let mut r = Report::new(format!("{p} {what} updated to {}", run.to_build), "update", format!("Updated to {}", run.to_build), "DONE", Tone::Success);
     r.subtitle = format!("{} · {}", p, run.release);
     r.compare = Some(mail::Compare { was: run.from_build.clone(), was_sub: String::new(), now: run.to_build.clone(), now_sub: run.release.clone() });
     let mut rows = Vec::new();
@@ -1442,7 +1468,9 @@ async fn mail_done(app: &AppState, run: &Run) {
             None => rows.push(mail::Row { icon: "gold-image", name: f.from.clone(), state: Some((Tone::Danger, "Not baked".into())), ..Default::default() }),
         }
     }
-    r.sections.push(mail::Section { title: "Golds".into(), icon: "gold-image", rows, note: "VMs pick the new golds at their next deploy.".into(), ..Default::default() });
+    if !rows.is_empty() {
+        r.sections.push(mail::Section { title: "Golds".into(), icon: "gold-image", rows, note: "VMs pick the new golds at their next deploy.".into(), ..Default::default() });
+    }
     r.sections.push(notify::section("Details", "first-boot", vec![
         mono("New ISO", run.new_iso.clone().unwrap_or_default()).icon("iso-media"),
         fact("Next window", next_window(app).await).icon("clock"),

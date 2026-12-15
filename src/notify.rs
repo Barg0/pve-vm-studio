@@ -782,7 +782,7 @@ async fn watch_once(app: &AppState) {
                     let mut r = Report::new(format!("{} {} is out", p.name, b.build), "iso-media", format!("{} {} is out", p.name, b.build), "NEWER", Tone::Accent);
                     r.subtitle = format!("Newer than the ISO built from {}", iso.build);
                     r.facts = vec![mono("ISO", iso.volid.clone()), mono("Its build", iso.build.clone()), mono("Newer build", b.build.clone()), fact("Release", release)];
-                    r.notice = Some((Tone::Accent, "Build it under Windows media - or switch Keep current on for the golds baked from this ISO.".into()));
+                    r.notice = Some((Tone::Accent, "Build it under Windows media - or switch Keep current on for this ISO under Media, or for the golds baked from it.".into()));
                     r.link = Some("#/winmedia".into());
                     send(app, "iso_newer", r).await;
                     told.iso_newer.insert(iso.volid.clone(), b.build.clone());

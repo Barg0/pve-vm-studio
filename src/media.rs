@@ -151,6 +151,8 @@ pub struct MediaIso {
     pub sha256: String,
     /// The updates the worker applied ("" when the build needed none).
     pub updates: Vec<String>,
+    /// Keep current on the ISO itself: it follows its product whether a gold does or not.
+    pub keep_current: bool,
 }
 
 /// The media worker VM's size (Studio settings). 4 GB by default; more makes DISM page less
@@ -1836,6 +1838,7 @@ pub async fn build(pve: &Pve, db: &SqlitePool, log: &JobLog, web: &reqwest::Clie
             size,
             sha256,
             updates: applied,
+            keep_current: false,
         })
     }
     .await;
@@ -1845,8 +1848,10 @@ pub async fn build(pve: &Pve, db: &SqlitePool, log: &JobLog, web: &reqwest::Clie
     if result.is_ok() || !tokio::fs::try_exists(dir.join(CHECKPOINT)).await.unwrap_or(false) {
         let _ = tokio::fs::remove_dir_all(&dir).await;
     }
-    let iso = result?;
+    let mut iso = result?;
     let mut list: Vec<MediaIso> = settings::load(db, "media_isos").await.unwrap_or_default();
+    // Built again under the same name: its Keep current stays.
+    iso.keep_current = list.iter().any(|m| m.volid == iso.volid && m.keep_current);
     list.retain(|m| m.volid != iso.volid);
     list.insert(0, iso.clone());
     settings::save(db, "media_isos", &list).await?;
