@@ -3018,7 +3018,7 @@ async function bladeMedia(main, stale) {
       ${isos.isos.map(i => `<tr><td><div class="name-cell"><img src="${iconSrc("iso-media.svg")}" alt=""><b>${esc(i.file)}</b>${pe.source_iso === i.volid ? ' <span class="pill">WinPE source</span>' : ""}${ISO_KIND_TAG[i.kind] ? ` <span class="pill">${ISO_KIND_TAG[i.kind]}</span>` : ""}</div></td>
         <td class="mono">${esc(i.storage)}</td><td class="mono">${gib(i.size)} GiB</td><td>${pillOn(i.readable ? "yes" : "no", i.readable)}</td>
         <td>${usedBy(i.volid)}</td>
-        <td>${i.keep_current == null ? "" : toggle(`data-iso-keep="${esc(i.volid)}" aria-label="Keep ${esc(i.file)} current"`, "", i.keep_current)}</td>
+        <td>${i.keep_current == null ? "" : toggle(`data-iso-keep="${esc(i.volid)}" aria-label="Keep ${esc(i.file)} current"`, "", i.keep_current, false, "", "bare")}</td>
         <td class="row-actions">${i.readable ? `<a class="btn icon sm" style="text-decoration:none" href="/api/windows/isos/download?volid=${encodeURIComponent(i.volid)}" download title="Download this ISO" aria-label="Download ${esc(i.file)}">${downloadIcon()}</a>` : ""}${i.readable && i.kind === "windows" ? `<button class="btn sm" type="button" data-iso-bake="${esc(i.volid)}"><img src="${iconSrc("gold-image.svg")}" alt=""> Bake a gold</button>` : ""}${pe.volid === i.volid
           ? `<button class="btn icon sm" type="button" disabled title="The WinPE every Windows bake boots - build another WinPE first" aria-label="Delete - the WinPE in use">${trashIcon()}</button>`
           : `<button class="btn icon sm danger-text" type="button" data-iso-delete="${esc(i.volid)}" title="Delete this ISO" aria-label="Delete ${esc(i.file)}">${trashIcon()}</button>`}</td></tr>`).join("")}
