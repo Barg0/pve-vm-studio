@@ -1748,6 +1748,8 @@ async fn windows_isos(State(app): State<AppState>, _user: User) -> ApiResult<imp
     let pe: winpe::WinPe = settings::load(&app.db, "winpe").await?;
     let fod: fod::FodSettings = settings::load(&app.db, "fod").await?;
     let built: Vec<media::MediaIso> = settings::load(&app.db, "media_isos").await.unwrap_or_default();
+    // The ISOs a gold with Keep current follows: they keep current whatever their own switch says.
+    let followed: Vec<String> = autoupdate::tracks(&app).await.unwrap_or_default().into_iter().filter(|(_, golds)| !golds.is_empty()).map(|(i, _)| i.volid).collect();
     let mut out = Vec::new();
     for s in res.iter().filter(|r| r.kind == "storage" && r.node.as_deref() == Some(&p.node) && r.has_content("iso")) {
         let storage = s.storage.clone().unwrap_or_default();
@@ -1770,7 +1772,7 @@ async fn windows_isos(State(app): State<AppState>, _user: User) -> ApiResult<imp
             // Keep current is for an ISO the studio built from a product with a build line
             // of its own: null for every other.
             let keep = built.iter().find(|m| m.volid == v.volid).filter(|m| uup::product(&m.product).is_some_and(|p| p.listed)).map(|m| m.keep_current);
-            out.push(json!({ "volid": v.volid, "file": file, "size": v.size, "storage": storage, "readable": readable, "kind": kind, "keep_current": keep }));
+            out.push(json!({ "volid": v.volid, "file": file, "size": v.size, "storage": storage, "readable": readable, "kind": kind, "keep_current": keep, "keep_by_gold": followed.contains(&v.volid) }));
         }
     }
     Ok(Json(json!({ "node": p.node, "isos": out, "iso_root": app.config.iso_root })))
